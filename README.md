@@ -9,7 +9,6 @@ I couldn't find the exact style of score tracking app I wanted, so I created my 
 
 - Create sessions up to 20 players, and change, add or substract their score in real time.
 - Each session is stored in your phone so you can check on it later.
-- You can throw a d
 
 **To be done :**
 
