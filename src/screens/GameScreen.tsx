@@ -12,6 +12,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  SafeAreaView,
 } from 'react-native';
 import ConfettiCannon from 'react-native-confetti-cannon';
 import { RouteProp } from '@react-navigation/native';
@@ -21,52 +22,41 @@ import { RootStackParamList, Game, Player } from '../types';
 import { loadGames, updateGame } from '../storage/storage';
 import { clampScore } from '../utils/scoreUtils';
 import { generateId } from '../utils/idUtils';
+import { COLORS, FONTS } from '../theme';
 
-type GameRouteProp = StackNavigationProp<RootStackParamList, 'Game'>;
-type GameNavProp = RouteProp<RootStackParamList, 'Game'>;
+type GameNavProp  = StackNavigationProp<RootStackParamList, 'Game'>;
+type GameRouteProp = RouteProp<RootStackParamList, 'Game'>;
 
 interface Props {
-  navigation: GameRouteProp;
-  route: GameNavProp;
+  navigation: GameNavProp;
+  route: GameRouteProp;
 }
 
-// Max players allowed per game
 const MAX_PLAYERS = 20;
 
 export default function GameScreen({ navigation, route }: Props) {
   const { gameId } = route.params;
 
-  // The game object currently being edited
   const [game, setGame] = useState<Game | null>(null);
-
-  // Whether the screen is in "remove player" mode (cards turn red with X)
   const [isRemoving, setIsRemoving] = useState(false);
-
-  // Controls whether confetti is firing (triggered on game finish)
   const [showConfetti, setShowConfetti] = useState(false);
-
-  // Ref to the confetti cannon so we can fire it imperatively
-
 
   // ─── Load game on mount ───────────────────────────────────────────────────
   useEffect(() => {
     loadGames().then((games) => {
-      const found = games.find((g) => g.id === gameId) ?? null;
-      setGame(found);
+      setGame(games.find((g) => g.id === gameId) ?? null);
     });
   }, [gameId]);
 
   // ─── Persist helper ───────────────────────────────────────────────────────
-  // Any time the game state changes, save it immediately.
+  // Saves the updated game to AsyncStorage and updates local state together,
+  // so the UI and storage are never out of sync.
   async function persist(updated: Game) {
     setGame(updated);
     await updateGame(updated);
   }
 
-  if (!game) {
-    // Show nothing while loading (brief flash)
-    return <View style={styles.container} />;
-  }
+  if (!game) return <View style={styles.container} />;
 
   // ─── Game name edit ───────────────────────────────────────────────────────
   function handleNameChange(text: string) {
@@ -82,30 +72,21 @@ export default function GameScreen({ navigation, route }: Props) {
   }
 
   // ─── Score actions ────────────────────────────────────────────────────────
-  // Each prompts the user for a number, then applies the change.
-
-  function promptScore(
-    player: Player,
-    mode: 'set' | 'add' | 'subtract'
-  ) {
-    const labels = {
-      set: 'Enter new score',
-      add: 'Add to score',
-      subtract: 'Subtract from score',
-    };
+  // Prompts the user for a number then applies set / add / subtract.
+  function promptScore(player: Player, mode: 'set' | 'add' | 'subtract') {
+    const labels = { set: 'Enter new score', add: 'Add to score', subtract: 'Subtract from score' };
     Alert.prompt(
       labels[mode],
       `Current score: ${player.score}`,
       (input) => {
         const value = parseFloat(input ?? '');
-        if (isNaN(value)) return; // Ignore non-numeric input
-        let newScore: number;
-        if (mode === 'set') newScore = value;
-        else if (mode === 'add') newScore = player.score + value;
-        else newScore = player.score - value;
-
+        if (isNaN(value)) return;
+        const raw =
+          mode === 'set'      ? value :
+          mode === 'add'      ? player.score + value :
+                                player.score - value;
         const players = game!.players.map((p) =>
-          p.id === player.id ? { ...p, score: clampScore(newScore) } : p
+          p.id === player.id ? { ...p, score: clampScore(raw) } : p
         );
         persist({ ...game!, players });
       },
@@ -118,71 +99,62 @@ export default function GameScreen({ navigation, route }: Props) {
   // ─── Add player ───────────────────────────────────────────────────────────
   function handleAddPlayer() {
     if (game!.players.length >= MAX_PLAYERS) return;
-    const newPlayer: Player = {
-      id: generateId(),
-      name: `Player ${game!.players.length + 1}`,
-      score: 0,
-    };
-    persist({ ...game!, players: [...game!.players, newPlayer] });
+    persist({
+      ...game!,
+      players: [
+        ...game!.players,
+        { id: generateId(), name: `Player ${game!.players.length + 1}`, score: 0 },
+      ],
+    });
   }
 
   // ─── Remove player ────────────────────────────────────────────────────────
   function handleRemovePlayer(player: Player) {
-    Alert.alert(
-      'Remove player',
-      `Remove ${player.name} from the game?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: () => {
-            const players = game!.players.filter((p) => p.id !== player.id);
-            persist({ ...game!, players });
-            // Exit removal mode if no players are left
-            if (players.length === 0) setIsRemoving(false);
-          },
+    Alert.alert('Remove player', `Remove ${player.name} from the game?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          const players = game!.players.filter((p) => p.id !== player.id);
+          persist({ ...game!, players });
+          if (players.length === 0) setIsRemoving(false);
         },
-      ]
-    );
+      },
+    ]);
   }
 
   // ─── Finish game ──────────────────────────────────────────────────────────
   function handleFinish() {
-    Alert.alert(
-      'End game?',
-      'Mark this game as finished and lock the scores?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Finish',
-          style: 'default',
-          onPress: async () => {
-            await persist({ ...game!, isFinished: true });
-            // Fire confetti and navigate back after a short delay
-            setShowConfetti(true);
-
-            setTimeout(() => { if (navigation.canGoBack()) navigation.goBack(); }, 3000);
-          },
+    Alert.alert('End game?', 'Mark this game as finished and lock the scores?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Finish',
+        onPress: async () => {
+          await persist({ ...game!, isFinished: true });
+          setShowConfetti(true);
+          // Navigate back after confetti plays
+          setTimeout(() => { if (navigation.canGoBack()) navigation.goBack(); }, 3000);
         },
-      ]
-    );
+      },
+    ]);
   }
 
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container}>
       {/* ── Header ── */}
       <View style={styles.header}>
-        {/* Back button */}
+        {/* Back button — amber square border matching the wireframe */}
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => { if (navigation.canGoBack()) navigation.goBack(); }}
+          activeOpacity={0.7}
         >
           <Text style={styles.backButtonText}>◀</Text>
         </TouchableOpacity>
 
-        {/* Game name — editable by tapping */}
+        {/* Game name — tap to edit when the game is still active */}
         {!game.isFinished ? (
           <TextInput
             style={styles.gameName}
@@ -194,29 +166,24 @@ export default function GameScreen({ navigation, route }: Props) {
           <Text style={styles.gameName}>{game.name}</Text>
         )}
 
-        {/* Green checkmark to finish the game (hidden when already finished) */}
-        {!game.isFinished && (
-          <TouchableOpacity
-            style={styles.finishButton}
-            onPress={handleFinish}
-          >
+        {/* Green checkmark to finish the game; invisible placeholder when done */}
+        {!game.isFinished ? (
+          <TouchableOpacity style={styles.finishButton} onPress={handleFinish} activeOpacity={0.7}>
             <Text style={styles.finishButtonText}>✓</Text>
           </TouchableOpacity>
+        ) : (
+          <View style={styles.finishButton} />
         )}
-        {game.isFinished && <View style={styles.finishButton} />}
       </View>
 
-      {/* ── Player grid ── */}
+      {/* ── Player grid — two columns, scrollable ── */}
       <ScrollView contentContainerStyle={styles.playerGrid}>
         {game.players.map((player) => (
           <View
             key={player.id}
-            style={[
-              styles.playerCard,
-              isRemoving && styles.playerCardRemoving,
-            ]}
+            style={[styles.playerCard, isRemoving && styles.playerCardRemoving]}
           >
-            {/* Player name — editable by tapping (disabled when finished) */}
+            {/* Player name — editable by tapping */}
             {!game.isFinished ? (
               <TextInput
                 style={styles.playerName}
@@ -228,37 +195,23 @@ export default function GameScreen({ navigation, route }: Props) {
               <Text style={styles.playerName}>{player.name}</Text>
             )}
 
-            {/* Score display */}
             <Text style={styles.playerScore}>{player.score}</Text>
 
-            {/* Score buttons or removal X */}
             {isRemoving ? (
-              // In removal mode: show a big red X tap target
-              <TouchableOpacity
-                style={styles.removeX}
-                onPress={() => handleRemovePlayer(player)}
-              >
+              // Removal mode: big red X to confirm deletion
+              <TouchableOpacity style={styles.removeX} onPress={() => handleRemovePlayer(player)}>
                 <Text style={styles.removeXText}>✕</Text>
               </TouchableOpacity>
             ) : !game.isFinished ? (
-              // Normal mode: show score action buttons
+              // Normal mode: edit / add / subtract buttons
               <View style={styles.scoreButtons}>
-                <TouchableOpacity
-                  style={styles.scoreBtn}
-                  onPress={() => promptScore(player, 'set')}
-                >
+                <TouchableOpacity style={styles.scoreBtn} onPress={() => promptScore(player, 'set')}>
                   <Text style={styles.scoreBtnText}>✎</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.scoreBtn}
-                  onPress={() => promptScore(player, 'add')}
-                >
+                <TouchableOpacity style={styles.scoreBtn} onPress={() => promptScore(player, 'add')}>
                   <Text style={styles.scoreBtnText}>+</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.scoreBtn}
-                  onPress={() => promptScore(player, 'subtract')}
-                >
+                <TouchableOpacity style={styles.scoreBtn} onPress={() => promptScore(player, 'subtract')}>
                   <Text style={styles.scoreBtnText}>−</Text>
                 </TouchableOpacity>
               </View>
@@ -271,30 +224,20 @@ export default function GameScreen({ navigation, route }: Props) {
       {!game.isFinished && (
         <View style={styles.bottomBar}>
           {isRemoving ? (
-            // In removal mode: show a "Back" button to exit the mode
-            <TouchableOpacity
-              style={styles.cancelRemoveButton}
-              onPress={() => setIsRemoving(false)}
-            >
+            <TouchableOpacity style={styles.cancelRemoveButton} onPress={() => setIsRemoving(false)}>
               <Text style={styles.cancelRemoveText}>Back</Text>
             </TouchableOpacity>
           ) : (
             <>
-              {/* Remove player button */}
               <TouchableOpacity
-                style={styles.actionButton}
+                style={[styles.actionButton, game.players.length === 0 && styles.actionButtonDisabled]}
                 onPress={() => setIsRemoving(true)}
                 disabled={game.players.length === 0}
               >
                 <Text style={styles.actionButtonText}>👤−</Text>
               </TouchableOpacity>
-
-              {/* Add player button (disabled at max) */}
               <TouchableOpacity
-                style={[
-                  styles.actionButton,
-                  game.players.length >= MAX_PLAYERS && styles.actionButtonDisabled,
-                ]}
+                style={[styles.actionButton, game.players.length >= MAX_PLAYERS && styles.actionButtonDisabled]}
                 onPress={handleAddPlayer}
                 disabled={game.players.length >= MAX_PLAYERS}
               >
@@ -305,110 +248,104 @@ export default function GameScreen({ navigation, route }: Props) {
         </View>
       )}
 
-      {/* ── Confetti ── fires when the game is finished ── */}
+      {/* Confetti mounts when the game is finished; autoStart fires it immediately */}
       {showConfetti && (
-        {/* autoStart fires as soon as the component mounts, which happens right
-            after setShowConfetti(true) triggers a re-render */}
-        <ConfettiCannon
-          count={200}
-          origin={{ x: -10, y: 0 }}
-          autoStart
-          fadeOut
-        />
+        <ConfettiCannon count={200} origin={{ x: -10, y: 0 }} autoStart fadeOut />
       )}
-    </View>
+    </SafeAreaView>
   );
 }
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const BEIGE = '#F5EDDA';
-const BROWN = '#5C3D2E';
-const GREEN = '#4CAF50';
-const RED = '#E53935';
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: BEIGE,
-    paddingTop: 56,
+    backgroundColor: COLORS.background,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
-    marginBottom: 16,
+    paddingTop: 12,
+    paddingBottom: 12,
   },
   backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: BROWN,
+    width: 38,
+    height: 38,
+    borderRadius: 6,
+    borderWidth: 2.5,
+    borderColor: COLORS.amber,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    marginRight: 10,
   },
   backButtonText: {
-    fontSize: 18,
-    color: BROWN,
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    color: COLORS.amber,
   },
   gameName: {
     flex: 1,
+    fontFamily: FONTS.bold,
     fontSize: 22,
-    fontWeight: 'bold',
-    color: BROWN,
-    letterSpacing: 1,
+    color: COLORS.ink,
+    letterSpacing: 2,
     textAlign: 'center',
   },
   finishButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
-    borderWidth: 2,
-    borderColor: GREEN,
+    width: 38,
+    height: 38,
+    borderRadius: 6,
+    borderWidth: 2.5,
+    borderColor: COLORS.green,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: 12,
+    marginLeft: 10,
   },
   finishButtonText: {
-    fontSize: 18,
-    color: GREEN,
-    fontWeight: 'bold',
+    fontFamily: FONTS.bold,
+    fontSize: 20,
+    color: COLORS.green,
   },
   playerGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     paddingHorizontal: 12,
     gap: 12,
-    paddingBottom: 80,
+    paddingBottom: 90,
   },
   playerCard: {
-    width: '47%',          // Two columns with a gap between them
-    backgroundColor: '#EDE0C4',
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: BROWN,
+    width: '47%',
+    backgroundColor: COLORS.card,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: COLORS.ink,
     padding: 12,
     alignItems: 'center',
+    // Flat shadow for the sketch / paper feel
+    shadowColor: COLORS.ink,
+    shadowOffset: { width: 2, height: 3 },
+    shadowOpacity: 0.18,
+    shadowRadius: 0,
+    elevation: 3,
   },
   playerCardRemoving: {
-    // In removal mode the card turns red to signal it can be tapped to delete
-    borderColor: RED,
-    backgroundColor: '#FFEBEE',
+    borderColor: COLORS.red,
+    backgroundColor: COLORS.redCard,
   },
   playerName: {
+    fontFamily: FONTS.bold,
     fontSize: 14,
-    fontWeight: '600',
-    color: BROWN,
-    marginBottom: 6,
+    color: COLORS.ink,
+    marginBottom: 4,
     textAlign: 'center',
     width: '100%',
   },
   playerScore: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: BROWN,
+    fontFamily: FONTS.bold,
+    fontSize: 30,
+    color: COLORS.ink,
     marginBottom: 8,
   },
   scoreButtons: {
@@ -418,16 +355,17 @@ const styles = StyleSheet.create({
   scoreBtn: {
     width: 32,
     height: 32,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: BROWN,
+    borderRadius: 16,   // Circular buttons matching the wireframe
+    borderWidth: 2,
+    borderColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: BEIGE,
+    backgroundColor: COLORS.background,
   },
   scoreBtnText: {
-    fontSize: 16,
-    color: BROWN,
+    fontFamily: FONTS.bold,
+    fontSize: 15,
+    color: COLORS.ink,
   },
   removeX: {
     width: '100%',
@@ -435,13 +373,13 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   removeXText: {
+    fontFamily: FONTS.bold,
     fontSize: 28,
-    color: RED,
-    fontWeight: 'bold',
+    color: COLORS.red,
   },
   bottomBar: {
     position: 'absolute',
-    bottom: 24,
+    bottom: 28,
     right: 20,
     flexDirection: 'row',
     gap: 12,
@@ -449,12 +387,17 @@ const styles = StyleSheet.create({
   actionButton: {
     width: 52,
     height: 52,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: BROWN,
-    backgroundColor: '#EDE0C4',
+    borderRadius: 8,
+    borderWidth: 2.5,
+    borderColor: COLORS.ink,
+    backgroundColor: COLORS.card,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: COLORS.ink,
+    shadowOffset: { width: 2, height: 3 },
+    shadowOpacity: 0.18,
+    shadowRadius: 0,
+    elevation: 3,
   },
   actionButtonDisabled: {
     opacity: 0.35,
@@ -465,14 +408,14 @@ const styles = StyleSheet.create({
   cancelRemoveButton: {
     paddingHorizontal: 20,
     paddingVertical: 12,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: BROWN,
-    backgroundColor: '#EDE0C4',
+    borderRadius: 8,
+    borderWidth: 2.5,
+    borderColor: COLORS.ink,
+    backgroundColor: COLORS.card,
   },
   cancelRemoveText: {
+    fontFamily: FONTS.bold,
     fontSize: 16,
-    color: BROWN,
-    fontWeight: '600',
+    color: COLORS.ink,
   },
 });
